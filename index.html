@@ -65,11 +65,15 @@ $('f').onsubmit = async e => {
     const base = await crypto.subtle.importKey('raw', enc.encode(code), 'PBKDF2', false, ['deriveKey']);
     const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: u8(M.salt), iterations: M.it, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
     try { await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u8(M.ivc) }, key, u8(M.check)); } catch { say('Неверный пароль', true); $('go').disabled = false; $('k').select(); return; }
-    $('bar').style.display = 'block'; const buf = new Uint8Array(M.size); let got = 0;
-    for (let i = 1; i <= M.parts; i++) {
-      const r = await fetch(`data-${i}.bin`); if (!r.ok) throw new Error('нет части ' + i); const rd = r.body.getReader();
-      for (;;) { const { done, value } = await rd.read(); if (done) break; buf.set(value, got); got += value.length; $('fill').style.width = (got / M.size * 100).toFixed(1) + '%'; say('Загрузка ' + Math.floor(got / M.size * 100) + '%'); }
-    }
+    $('bar').style.display = 'block'; const done = new Array(M.parts).fill(0), parts = new Array(M.parts), show = () => { const g = done.reduce((a, b) => a + b, 0); $('fill').style.width = (g / M.size * 100).toFixed(1) + '%'; say('Загрузка ' + Math.floor(g / M.size * 100) + '%'); };
+    // зашифрованные части хранятся в браузере: со второго раза ничего не качается
+    let C = null; try { const name = 'tt-' + M.salt.replace(/[^a-z0-9]/gi, '').slice(0, 10); C = await caches.open(name); for (const k of await caches.keys()) if (k.startsWith('tt-') && k !== name) caches.delete(k); } catch { C = null; }
+    const one = async i => { const url = `data-${i + 1}.bin`; let hit = C && await C.match(url); if (hit) { parts[i] = new Uint8Array(await hit.arrayBuffer()); done[i] = parts[i].length; show(); return; }
+      for (let t = 0; ; t++) { try { const r = await fetch(url); if (!r.ok) throw new Error('нет части ' + (i + 1)); const rd = r.body.getReader(), ch = []; done[i] = 0;
+        for (;;) { const { done: end, value } = await rd.read(); if (end) break; ch.push(value); done[i] += value.length; show(); }
+        const b = new Uint8Array(done[i]); let o = 0; for (const c of ch) { b.set(c, o); o += c.length; } parts[i] = b; if (C) C.put(url, new Response(b)).catch(() => {}); return; } catch (e) { if (t >= 2) throw e; await new Promise(r => setTimeout(r, 1500)); } } };
+    let next = 0; await Promise.all(Array.from({ length: 6 }, async () => { while (next < M.parts) await one(next++); })); // шесть частей одновременно
+    const buf = new Uint8Array(M.size); let got = 0; for (const b of parts) { buf.set(b, got); got += b.length; }
     say('Открываю…'); await new Promise(r => setTimeout(r, 30));
     const gz = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u8(M.iv) }, key, buf);
     const html = await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
